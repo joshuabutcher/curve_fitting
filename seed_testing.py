@@ -1,0 +1,179 @@
+import numpy as np
+import matplotlib.pyplot as plt
+from scipy.optimize import curve_fit
+from scipy.signal import find_peaks
+
+#returns the y-value of a gaussian peak based on inputted values
+def gaussian(x, mu, sigma, amp):
+    if sigma <= 1e-6:
+            sigma = 1e-6
+    return  (amp  *(np.exp( -((x-mu)**2) / (2*(sigma**2)))))
+
+# takes the area under a single gaussian peak
+def peak_area(sigma, amp):
+    area = float(amp * sigma * np.sqrt(2*np.pi))
+    da_dsig = float(amp * np.sqrt(2*np.pi))
+    da_damp = float(sigma * np.sqrt(2*np.pi))
+    return area, da_dsig, da_damp
+
+# takes n curves and returns an array with the areas under each curve, derivative of area with respect to sigma, and derivative of area with respect of amp
+def n_peak_area(popt):
+    area_array = []
+    dads_array = []
+    dada_array = []
+    for i in range(0,len(popt),3):
+        area, da_dsig, da_damp = peak_area(popt[i+1],popt[i+2])
+        area_array.append(area)
+        dads_array.append(da_dsig)
+        dada_array.append(da_damp)
+
+    return area_array, dads_array, dada_array
+
+#takes n curves and returns parameters for curve fit
+def n_gaussian(x, *params):
+     result = 0
+     for i in range(0, len(params), 3):
+        result += gaussian(x,            # x value
+                           params[i],    # mu
+                           params[i+1],  # sigma
+                           params[i+2])  # amp
+     return result
+
+
+def fit_peaks(x, y_noisy):
+
+    n = len(x)
+
+    #fits peaks to a gaussian curve and returns popt, pcov, and BIC
+    def fit_from(p0):
+        peak_count = len(p0)//3
+        bounds = ([x.min(), 2.5*(x[1]-x[0]), 0]*peak_count, [x.max(),x.max()-x.min(),np.inf]*peak_count) # bounds from x-min to x-max for mu and 0 to inf for sigma and amp
+        popt, pcov = curve_fit(n_gaussian, x, y_noisy, p0=p0, bounds=bounds)
+        rss = np.sum((y_noisy - n_gaussian(x, *popt))**2)
+        bic = n*np.log(rss/n) + 3*peak_count*np.log(n)
+        return popt, pcov, bic
+
+    #manipulating constraints of find peaks to limit effect of noise
+    sigma_min = 1 # can be variable
+    sample_spacing = x[1] - x[0]
+    #noise estimate | works for this data, must find flat area for this test if real data doesn't fit to 0<x<20 as well as this
+    low_baseline = 3
+    high_baseline = 17
+    edge_region = y_noisy[(x < low_baseline) | (x > high_baseline)]
+    noise_estimate = np.std(edge_region)
+    height_threshold = np.mean(edge_region) + 4 * noise_estimate
+    # let find_peaks over-detect peaks so BIC test can run (changed from prominence = noise_estimate * 3.5)
+    prominence = noise_estimate * 1.5
+
+    #identifies peaks in the noisy data and prints them
+    peaks_idx, properties = find_peaks(y_noisy, distance = int(sigma_min/sample_spacing), prominence = prominence, height = height_threshold)
+    x_peaks = x[peaks_idx]
+    y_peaks = properties['peak_heights']
+
+    if len(x_peaks) < 1:
+        raise Exception("no peaks detected")
+
+    # builds the starting guess from the detected peaks with a flat sigma of 1, same as before
+    p0 = []
+    for mu, h in zip(x_peaks, y_peaks):
+        for v in (mu, 1, h):
+            p0.append(v)
+
+    #calls fit_from function and returns important values
+    popt, pcov, bic_2 = fit_from(p0)
+    best_bic = bic_2
+    best_popt = popt
+    best_pcov = pcov
+    
+    while len(popt) > 3:
+        # tries removing each peak in turn (not just the closest pair)
+        for i in range(0, len(popt), 3):
+        # starts from the current fit minus peak i, instead of starting over from the raw peak heights
+            p_red = list(popt[:i]) + list(popt[i+3:])
+            # if fit fails, skip removal, otherwise continue testing
+            try:
+                popt1, pcov1, bic_1 = fit_from(p_red)
+            except RuntimeError:
+                continue
+
+            if bic_1 < best_bic:
+                best_bic = bic_1
+                best_popt = popt1
+                best_pcov = pcov1
+        if best_bic < bic_2:
+            popt, pcov, bic_2 = best_popt, best_pcov, best_bic
+        else:
+            break
+
+    if len(popt) == 3:
+        center, height, offset = popt[0], popt[2], 1
+        low = max(center - offset, x.min())
+        high = min(center + offset, x.max())
+
+        # test two-peak fit if only one peak is detected; if two-peak fit fails, keep single peak and continue
+        try:
+            double_popt, double_pcov, double_bic = fit_from([low, 1, height/2, high, 1, height/2])
+            if bic_2 > double_bic:
+                popt, pcov = double_popt, double_pcov
+        except RuntimeError:
+            pass
+
+    # calculates error by pulling from the area and derivatives returned by n_peak_area and variances given by pcov
+    area, dads, dada = n_peak_area(popt)
+    error_array = []
+    for i in range(0, len(popt), 3):
+        # retrieves the variances of sigma and amplitude and covariance between the two from pcov
+        var_sig = pcov[i+1, i+1]
+        var_amp = pcov[i+2, i+2]
+        cov_sa = pcov[i+1, i+2]
+        k = int(i/3)
+        peak_variance = dads[k]**2 * var_sig + dada[k]**2 * var_amp + 2 * dads[k] * dada[k] * cov_sa
+        peak_error = float(np.sqrt(peak_variance))
+        error_array.append(peak_error)
+
+    return popt, pcov
+
+#runs a for loop collecting data from gaussian with start value, end value, total num of data points
+x = np.linspace(0,20,500)
+true_curve = [12,0.5,8,  7,1.5,6]
+y_true = n_gaussian(x, *true_curve)
+
+# takes results over many seeds and appends peak count to a list
+results, failures = [], []
+
+for seed in range(200):
+    rng = np.random.default_rng(seed)
+    y_noisy = y_true + rng.normal(0, 0.4, size = x.shape)
+    try:
+        popt, pcov = fit_peaks(x, y_noisy)
+        results.append(len(popt) // 3)
+    except Exception as e:
+        results.append(0)
+        failures.append([seed, __name__])
+    if len(popt) // 3 != len(true_curve) // 3:
+        failures.append([seed, len(popt) // 3])
+        print(f"failed popt: {popt}")
+print(np.mean(np.array(results) == len(true_curve) // 3))
+print(failures)
+
+
+
+"""
+
+TRIAL 1 (only testing less peaks):
+
+sampled seeds 1-200 over true curve [12,0.5,8,    7,1.5,6]
+98.5 percent correctly identified two peaks
+3 seeds failed: seed 17 (3 peaks), seed 95 (3 peaks), seed 198 (6 peaks)
+seed 17 failure caused by noise spike, so increased lower bound of x to 2.5(x[1]-x[0])
+
+made edits to test each individual peak removal against BIC (rather than 2 closest)
+to attempt to correct seed 95 and 198
+
+
+TRIAL 2
+
+
+
+
+"""

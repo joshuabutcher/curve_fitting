@@ -41,7 +41,7 @@ def n_gaussian(x, *params):
 
 #runs a for loop collecting data from gaussian with start value, end value, total num of data points
 x = np.linspace(0,20,500)
-true_curve = [12,0.5,8,  7,1.5,6,  15,0.2,4]
+true_curve = [12,0.5,8,  7,1.5,6]
 y_true = n_gaussian(x, *true_curve)
 
 #adds random noise to simulate an experimental dataset
