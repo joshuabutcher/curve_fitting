@@ -73,10 +73,11 @@ def fit_peaks(x, y_noisy):
     n = len(x)
 
     #fits peaks to a gaussian curve and returns popt, pcov, and BIC
-    def fit_from(p0):
+    #max_nfev is how many tries curve_fit gets before giving up; None uses scipy's default
+    def fit_from(p0, max_nfev = None):
         peak_count = len(p0)//3
         bounds = ([x.min(), (x[1]-x[0]), 0]*peak_count, [x.max(),x.max()-x.min(),np.inf]*peak_count) # bounds from x-min to x-max for mu and 0 to inf for sigma and amp
-        popt, pcov = curve_fit(n_gaussian, x, y_noisy, p0=p0, bounds=bounds)
+        popt, pcov = curve_fit(n_gaussian, x, y_noisy, p0=p0, bounds=bounds, max_nfev=max_nfev)
         rss = np.sum((y_noisy - n_gaussian(x, *popt))**2)
         bic = n*np.log(rss/n) + 3*peak_count*np.log(n)
         return popt, pcov, bic
@@ -108,7 +109,11 @@ def fit_peaks(x, y_noisy):
             p0.append(v)
 
     #calls fit_from function and returns important values
-    popt, pcov, bic_2 = fit_from(p0)
+    #if noise splits a bump into extra detected peaks, the first fit can run out of tries (seeds 1507, 2411), so retry with more
+    try:
+        popt, pcov, bic_2 = fit_from(p0)
+    except RuntimeError:
+        popt, pcov, bic_2 = fit_from(p0, max_nfev = 20000)
     best_bic = bic_2
     best_popt = popt
     best_pcov = pcov
@@ -158,7 +163,10 @@ def fit_peaks(x, y_noisy):
         # test two-peak fit if only one peak is detected; if two-peak fit fails, keep single peak and continue
         try:
             double_popt, double_pcov, double_bic = fit_from([low, 1, height/2, high, 1, height/2])
-            if bic_2 > double_bic:
+            # same amp filter as the one in the while loop
+            noise_estimate = np.sqrt(np.sum((y_noisy - n_gaussian(x, *double_popt))**2) / (n - len(double_popt)))
+            min_amp = noise_estimate * 4
+            if bic_2 > double_bic and min(double_popt[2::3]) > min_amp:
                 popt, pcov = double_popt, double_pcov
         except RuntimeError:
             pass
@@ -180,7 +188,7 @@ def fit_peaks(x, y_noisy):
 
 #runs a for loop collecting data from gaussian with start value, end value, total num of data points
 x = np.linspace(0,20,500)
-true_curve = [12,0.5,8,  7,1.5,6]
+true_curve = [12,0.5,8,   7,1.5,6]
 y_true = n_gaussian(x, *true_curve)
 
 #tests over many seeds and checks that est curves match true curve (with reasonable error), returning test value means and errors
@@ -188,9 +196,9 @@ results, failures, z_scores = [], [], []
 true_list = sorted_peaks(true_curve)
 worst_sig = 0
 worst_amp = 0
-for seed in range(2000, 3000):
+for seed in range(0,200):
     rng = np.random.default_rng(seed)
-    y_noisy = y_true + rng.normal(0, 0.4, size = x.shape)
+    y_noisy = y_true + rng.normal(0, 1.6, size = x.shape)
     try:
         popt, pcov, area, errors = fit_peaks(x, y_noisy)
     except Exception as e:
@@ -203,6 +211,7 @@ for seed in range(2000, 3000):
 
     if not success:
         failures.append([seed, len(popt) // 3])
+        print(f"failed popt: {popt}")
     else:
         #pairs each fitted peak's mu with its area and error so they can be sorted together
         pairs = []
@@ -233,9 +242,9 @@ print(f"worst sig: {worst_sig}")
 print(f"worst amp: {worst_amp}")
 
 """
-
+peak tested for trials 1-4: [12,0.5,8,    7,1.5,6]
 TRIAL 1 (only testing less peaks):
-sampled seeds 1-200 over true curve [12,0.5,8,    7,1.5,6]
+sampled seeds 1-200
 98.5 percent correctly identified two peaks
 3 seeds failed: seed 17 (3 peaks), seed 95 (3 peaks), seed 198 (6 peaks)
 seed 17 failure caused by noise spike, so increased lower bound of x to 2.5(x[1]-x[0])
@@ -249,16 +258,58 @@ seeds 1 and 182 failed to generate a popt
 reverted back to x lower bound of x[1]-x[0], fixed all but seeds 17 and 95 (99 percent identified two peaks)
 
 TRIAL 2
-1000 seeds (seeds 1000-199)
+1000 seeds (seeds 1000-1999)
 0.993 success (7 failures)
 seed 1507 RuntimeError, all other seeds (1095, 1216, 1405, 1460, 1671, 1828) found an extra peak
 added amp > 4 * noise_estimate filter then retested the failed cases, with success for all but seed 1507
 RETEST TRIAL 2:
-.999 success (only 1 failure!)
+.999 success (only 1 failure)
 seed 1507 RuntimeError last persisting failure
 
 TRIAL 3
-200 seeds (seeds 200-399)
+100 seeds (seeds 100-199)
 tested actual parameters within reasonable error rather than just correctly identifying peak number
+no failures, sd of z per peak: 1.06, 0.998, worst sig: 0.048, worst amp: 0.036
+
+TRIAL 4
+1000 seeds (seeds 2000-2999)
+no failures, sd of z per peak: 0.96, 0.95, worst sig: 0.046, worst amp: 0.046
+
+
+testing peak [9,1,8,    11,1,8]
+TRIAL 5
+200 seeds (1-200) still testing actual parameters within reasonable error, not just peak count
+3 failures
+2 failures (2026, 2098) actually converged to peaks with improved BIC based on dataset, so not necessarily a problem
+1 failure due to RuntimeError; now RuntimeError retriggers fit_from function so that the seed converges (fixed on next trial)
+
+testing peak [9,1,10,    12,1,2]
+TRIAL 6
+200 seeds (1-200) testing params
+no failures, sd of z per peak: 0.95, 1.01, worst sig: 0.18, worst amp: 0.13
+small peak sits around 25% above noise cut off and wasn't discarded in this sample
+
+testing peak [10,1,8]
+TRIAL 7
+200 seeds (1-200) testing params (specifically testing the peak-splitting when only one peak is detected)
+0 failures, sd of z per peak: 0.99, worst sig: 0.029, worst amp: 0.025
+
+---------------------------------------------------------------------------------------------
+
+testing noise level to find breaking point
+testing peak [10,1,8]
+TRIAL 8
+200 seeds (1-200) testing params | noise increased to 0.8
+no failures, sd of z per peak: 0.99, worst sig: 0.059, worst amp: 0.05
+
+TRIAL 9
+200 seeds (1-200) testing params | noise increased to 1.6
+1 failure (seed 144 - detected two peaks) | 99.5% success rate
+sd of z per peak: 0.999, worst sig: 0.123, worst amp: 0.104
+single vs double block didn't have amplitude filter.  after adding amp filter,
+two-peak detection was blocked in seed 144, making failure count 0
+
+testing peak [12,0.5,8,   7,1.5,6]
+200 seeds (1-200) testing params | noise increased to 1.6
 
 """
