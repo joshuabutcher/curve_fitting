@@ -39,6 +39,34 @@ def n_gaussian(x, *params):
                            params[i+2])  # amp
      return result
 
+#takes a flat list [mu, sigma, amp, mu, sigma, amp, ...] and returns a list of peaks sorted by mu
+def sorted_peaks(params):
+    peaks = []
+    for i in range(0, len(params), 3):
+        peaks.append([params[i], params[i+1], params[i+2]])
+    peaks.sort()
+    return peaks
+
+#checks if the fitted curve is close enough to the true curve, returns True or False
+def is_success(popt, true_curve, mu_tol = 0.25, rel_tol = 0.25):
+    fit_list = sorted_peaks(popt)
+    true_list = sorted_peaks(true_curve)
+
+    #wrong number of peaks is an automatic fail
+    if len(fit_list) != len(true_list):
+        return False
+    
+#mu must be within mu_tol * true sigma, sigma and amp must be within rel_tol of the true values
+    for k in range(len(true_list)):
+        mu_f, sig_f, amp_f = fit_list[k]
+        mu_t, sig_t, amp_t = true_list[k]
+        if abs(mu_f - mu_t) > mu_tol * sig_t:
+            return False
+        if abs(sig_f - sig_t) > rel_tol * sig_t:
+            return False
+        if abs(amp_f - amp_t) > rel_tol * amp_t:
+            return False
+    return True
 
 def fit_peaks(x, y_noisy):
 
@@ -108,7 +136,7 @@ def fit_peaks(x, y_noisy):
         else:
             break
 
-    #while loop removes peaks under 4 times the estimated noise level
+    #while loop removes peaks under 4 times the estimated noise level; if there are low peaks in the dataset, this has the potential to discard them
     while len(popt) > 3:
         noise_fit = np.sqrt(np.sum((y_noisy - n_gaussian(x, *popt))**2) / (n - len(popt)))
         min_amp = 4 * noise_fit
@@ -148,36 +176,65 @@ def fit_peaks(x, y_noisy):
         peak_error = float(np.sqrt(peak_variance))
         error_array.append(peak_error)
 
-    return popt, pcov
+    return popt, pcov, area, error_array
 
 #runs a for loop collecting data from gaussian with start value, end value, total num of data points
 x = np.linspace(0,20,500)
 true_curve = [12,0.5,8,  7,1.5,6]
 y_true = n_gaussian(x, *true_curve)
 
-# takes results over many seeds and appends peak count to a list
-results, failures = [], []
-for seed in range(1000,2000):
+#tests over many seeds and checks that est curves match true curve (with reasonable error), returning test value means and errors
+results, failures, z_scores = [], [], []
+true_list = sorted_peaks(true_curve)
+worst_sig = 0
+worst_amp = 0
+for seed in range(2000, 3000):
     rng = np.random.default_rng(seed)
     y_noisy = y_true + rng.normal(0, 0.4, size = x.shape)
     try:
-        popt, pcov = fit_peaks(x, y_noisy)
-        results.append(len(popt) // 3)
+        popt, pcov, area, errors = fit_peaks(x, y_noisy)
     except Exception as e:
-        results.append(0)
+        results.append(False)
         failures.append([seed, type(e).__name__])
-    if len(popt) // 3 != len(true_curve) // 3:
+        continue
+
+    success = is_success(popt, true_curve)
+    results.append(success)
+
+    if not success:
         failures.append([seed, len(popt) // 3])
-        print(f"failed popt: {popt}")
-print(np.mean(np.array(results) == len(true_curve) // 3))
-print(failures)
+    else:
+        #pairs each fitted peak's mu with its area and error so they can be sorted together
+        pairs = []
+        for k in range(len(area)):
+            pairs.append([popt[3*k], area[k], errors[k]])
+        pairs.sort()
 
+        #how far the fitted area is from the true area, in units of its own error bar
+        z_row = []
+        for k in range(len(pairs)):
+            true_area = true_list[k][1] * true_list[k][2] * np.sqrt(2*np.pi)
+            z_row.append((pairs[k][1] - true_area) / pairs[k][2])
+        z_scores.append(z_row)
 
+        fit_list = sorted_peaks(popt)
+        for k in range(len(true_list)):
+            sig_rel = abs(fit_list[k][1] - true_list[k][1]) / true_list[k][1]
+            amp_rel = abs(fit_list[k][2] - true_list[k][2]) / true_list[k][2]
+            worst_sig = max(worst_sig, sig_rel)
+            worst_amp = max(worst_amp, amp_rel)
+
+z_scores = np.array(z_scores)
+print(f"success rate: {np.mean(results)}")
+print(f"failures: {failures}")
+print(f"error bar check, sd of z per peak (should be near 1): {np.std(z_scores, axis=0)}")
+print(f"within 2 error bars (should be near 0.95): {np.mean(np.abs(z_scores) < 2, axis=0)}")
+print(f"worst sig: {worst_sig}")
+print(f"worst amp: {worst_amp}")
 
 """
 
 TRIAL 1 (only testing less peaks):
-
 sampled seeds 1-200 over true curve [12,0.5,8,    7,1.5,6]
 98.5 percent correctly identified two peaks
 3 seeds failed: seed 17 (3 peaks), seed 95 (3 peaks), seed 198 (6 peaks)
@@ -192,10 +249,16 @@ seeds 1 and 182 failed to generate a popt
 reverted back to x lower bound of x[1]-x[0], fixed all but seeds 17 and 95 (99 percent identified two peaks)
 
 TRIAL 2
-1000 seeds (seeds 1000-2000)
+1000 seeds (seeds 1000-199)
 0.993 success (7 failures)
 seed 1507 RuntimeError, all other seeds (1095, 1216, 1405, 1460, 1671, 1828) found an extra peak
 added amp > 4 * noise_estimate filter then retested the failed cases, with success for all but seed 1507
 RETEST TRIAL 2:
+.999 success (only 1 failure!)
+seed 1507 RuntimeError last persisting failure
+
+TRIAL 3
+200 seeds (seeds 200-399)
+tested actual parameters within reasonable error rather than just correctly identifying peak number
 
 """
