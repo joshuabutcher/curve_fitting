@@ -47,7 +47,7 @@ def fit_peaks(x, y_noisy):
     #fits peaks to a gaussian curve and returns popt, pcov, and BIC
     def fit_from(p0):
         peak_count = len(p0)//3
-        bounds = ([x.min(), 2.5*(x[1]-x[0]), 0]*peak_count, [x.max(),x.max()-x.min(),np.inf]*peak_count) # bounds from x-min to x-max for mu and 0 to inf for sigma and amp
+        bounds = ([x.min(), (x[1]-x[0]), 0]*peak_count, [x.max(),x.max()-x.min(),np.inf]*peak_count) # bounds from x-min to x-max for mu and 0 to inf for sigma and amp
         popt, pcov = curve_fit(n_gaussian, x, y_noisy, p0=p0, bounds=bounds)
         rss = np.sum((y_noisy - n_gaussian(x, *popt))**2)
         bic = n*np.log(rss/n) + 3*peak_count*np.log(n)
@@ -84,10 +84,13 @@ def fit_peaks(x, y_noisy):
     best_bic = bic_2
     best_popt = popt
     best_pcov = pcov
-    
+
+
+    #while loop removes peaks to lower BIC
     while len(popt) > 3:
-        # tries removing each peak in turn (not just the closest pair)
+
         for i in range(0, len(popt), 3):
+        # tries removing each peak in turn (not just the closest pair)
         # starts from the current fit minus peak i, instead of starting over from the raw peak heights
             p_red = list(popt[:i]) + list(popt[i+3:])
             # if fit fails, skip removal, otherwise continue testing
@@ -105,6 +108,20 @@ def fit_peaks(x, y_noisy):
         else:
             break
 
+    #while loop removes peaks under 4 times the estimated noise level
+    while len(popt) > 3:
+        noise_fit = np.sqrt(np.sum((y_noisy - n_gaussian(x, *popt))**2) / (n - len(popt)))
+        min_amp = 4 * noise_fit
+        amps = popt[2::3]
+        weakest = int(np.argmin(amps))
+        if amps[weakest] >= min_amp:
+            break
+        i = 3*weakest
+        try:
+            popt, pcov, bic_2 = fit_from(list(popt[:i]) + list(popt[i+3:]))
+        except RuntimeError:
+            break
+    
     if len(popt) == 3:
         center, height, offset = popt[0], popt[2], 1
         low = max(center - offset, x.min())
@@ -140,8 +157,7 @@ y_true = n_gaussian(x, *true_curve)
 
 # takes results over many seeds and appends peak count to a list
 results, failures = [], []
-
-for seed in range(200):
+for seed in range(1000,2000):
     rng = np.random.default_rng(seed)
     y_noisy = y_true + rng.normal(0, 0.4, size = x.shape)
     try:
@@ -149,7 +165,7 @@ for seed in range(200):
         results.append(len(popt) // 3)
     except Exception as e:
         results.append(0)
-        failures.append([seed, __name__])
+        failures.append([seed, type(e).__name__])
     if len(popt) // 3 != len(true_curve) // 3:
         failures.append([seed, len(popt) // 3])
         print(f"failed popt: {popt}")
@@ -169,11 +185,17 @@ seed 17 failure caused by noise spike, so increased lower bound of x to 2.5(x[1]
 
 made edits to test each individual peak removal against BIC (rather than 2 closest)
 to attempt to correct seed 95 and 198
-
+RETEST TRIAL 1:
+same sample, failed at 5 seeds (1, 17, 95, 120, 182)
+edits fixed seed 198 but caused failure at 1, 120, 182
+seeds 1 and 182 failed to generate a popt
+reverted back to x lower bound of x[1]-x[0], fixed all but seeds 17 and 95 (99 percent identified two peaks)
 
 TRIAL 2
-
-
-
+1000 seeds (seeds 1000-2000)
+0.993 success (7 failures)
+seed 1507 RuntimeError, all other seeds (1095, 1216, 1405, 1460, 1671, 1828) found an extra peak
+added amp > 4 * noise_estimate filter then retested the failed cases, with success for all but seed 1507
+RETEST TRIAL 2:
 
 """
