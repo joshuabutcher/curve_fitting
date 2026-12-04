@@ -1,5 +1,5 @@
 import numpy as np
-from peakfit import n_gaussian, fit_peaks
+from peakfit import load_data, fit_peaks, plot_fit, n_gaussian
 
 #takes a flat list [mu, sigma, amp, mu, sigma, amp, ...] and returns a list of peaks sorted by mu
 def sorted_peaks(params):
@@ -77,6 +77,7 @@ for seed in range(1,200):
             worst_sig = max(worst_sig, sig_rel)
             worst_amp = max(worst_amp, amp_rel)
 
+plot_fit(x, y_noisy, popt, base)
 z_scores = np.array(z_scores)
 print(f"success rate: {np.mean(results)}")
 print(f"failures: {failures}")
@@ -84,7 +85,6 @@ print(f"error bar check, sd of z per peak (should be near 1): {np.std(z_scores, 
 print(f"within 2 error bars (should be near 0.95): {np.mean(np.abs(z_scores) < 2, axis=0)}")
 print(f"worst sig: {worst_sig}")
 print(f"worst amp: {worst_amp}")
-
 """
 peak tested for trials 1-4: [12,0.5,8,    7,1.5,6]
 TRIAL 1 (only testing less peaks):
