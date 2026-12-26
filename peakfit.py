@@ -209,7 +209,7 @@ def fit_peaks(x, y_noisy):
 
 # reads x and y columns from a csv or any text file w columns
 def load_data(path, x_col = 0, y_col = 1, skip_rows = 1, delimiter = ","):
-    data = np.loadtxt(path, delimiter = delimiter, skiprows = skip_rows, unescols = (x_col, y_col))
+    data = np.loadtxt(path, delimiter = delimiter, skiprows = skip_rows, usecols = (x_col, y_col))
     return data[:, 0], data[:, 1]
 
 # plots the data, the full fit, the baseline, and each peak on its own
